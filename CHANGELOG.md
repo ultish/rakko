@@ -11,6 +11,10 @@ over dumping raw commit subjects.
 
 ## [Unreleased]
 
+### Fixed
+
+- Query filter autocomplete on a topic with several Avro record types (record-name strategy) now suggests the fields of every type, even one missing from the newest messages. It samples a bounded set of windows spread across each partition.
+
 ## [0.24.2] - 2026-10-27
 
 ### Changed
