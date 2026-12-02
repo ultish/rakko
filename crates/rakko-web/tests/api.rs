@@ -559,6 +559,55 @@ async fn autocomplete_comes_from_the_registered_schema_even_on_an_empty_topic() 
 
 #[tokio::test]
 #[ignore = "requires `docker compose up -d`"]
+async fn autocomplete_merges_every_record_type_on_a_record_name_strategy_topic() {
+    let app = app();
+    let client = reqwest::Client::new();
+    let register = |subject: String, schema: &'static str| {
+        let client = client.clone();
+        async move {
+            let r = client
+                .post(format!("{REGISTRY}/subjects/{subject}/versions"))
+                .header("Content-Type", "application/vnd.schemaregistry.v1+json")
+                .json(&json!({ "schema": schema }))
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status().is_success());
+            r.json::<Value>().await.unwrap()["id"].as_u64().unwrap() as u32
+        }
+    };
+    let tag = unique("rn");
+    let (ns_a, ns_b) = (format!("it.a{}", tag.replace('-', "")), format!("it.b{}", tag.replace('-', "")));
+    let a_schema: &'static str = Box::leak(
+        format!(r#"{{"type":"record","name":"Click","namespace":"{ns_a}","fields":[{{"name":"clicked_at","type":"string"}}]}}"#).into_boxed_str(),
+    );
+    let b_schema: &'static str = Box::leak(
+        format!(r#"{{"type":"record","name":"Purchase","namespace":"{ns_b}","fields":[{{"name":"amount","type":"string"}}]}}"#).into_boxed_str(),
+    );
+    let a_id = register(format!("{ns_a}.Click"), a_schema).await;
+    let b_id = register(format!("{ns_b}.Purchase"), b_schema).await;
+
+    let wire = |id: u32, s: &str| {
+        let mut v = vec![0u8];
+        v.extend(id.to_be_bytes());
+        v.push(zigzag_len(s));
+        v.extend(s.as_bytes());
+        v
+    };
+    let topic = unique("rn-topic");
+    create_topic(&topic, 1).await;
+    produce(&topic, vec![("old".into(), wire(b_id, "9.99"))]).await;
+    // Far more than the newest-25 window of the other type, produced after it.
+    for batch in 0..4 {
+        produce(&topic, (0..20).map(|i| (format!("c{batch}-{i}"), wire(a_id, "now"))).collect()).await;
+    }
+
+    let (_, c) = call(&app, Method::POST, &format!("/api/p/local/topics/{topic}/complete"), None, Some(json!({"input": "value."}))).await;
+    assert_eq!(c["candidates"], json!(["amount", "clicked_at"]), "{c}");
+}
+
+#[tokio::test]
+#[ignore = "requires `docker compose up -d`"]
 async fn scans_and_exports_can_be_limited_to_a_time_or_offset_range() {
     let app = app();
     let topic = unique("range");

@@ -377,7 +377,9 @@ Logging: `RUST_LOG=info` (default) or e.g. `RUST_LOG=rakko_web=debug`.
   filter *and* range.
 - **Autocomplete** in the query box completes `key`/`value` and then field paths. For Avro
   it uses the schema (every field, including optional/nested ones — also on an empty
-  topic); for JSON it uses recently sampled messages.
+  topic). On a topic with several record types (record-name strategy) it samples windows
+  spread across every partition's history and merges the fields of every schema found, so
+  a type missing from the newest messages is still suggested; for JSON it uses recently sampled messages.
 - If some messages can't be decoded because their Avro schema isn't available, the UI
   says how many were skipped — they are never silently treated as non-matches.
 - **Live** tails new messages only (from the log end) and shows the newest first; **Pause**
