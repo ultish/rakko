@@ -11,6 +11,8 @@ over dumping raw commit subjects.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-04
+
 ### Added
 
 - Web: on a topic with no `<topic>-key`/`<topic>-value` schema subject (e.g. record-name strategy), a **Use schema** dropdown next to the query filter lets you complete `value.` fields from any registry subject's latest schema, even when no message of that type is on the topic yet. **Auto (sample messages)** stays the default; the choice is remembered per topic in the browser.
