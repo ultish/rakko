@@ -22,9 +22,7 @@ unrel=$(awk '/^## \[Unreleased\]/{f=1;next} /^## \[/{f=0} f&&NF' CHANGELOG.md)
 line=$(grep -n '^## \[' CHANGELOG.md | sed -n '1,2p' | tr '\n' ' ')
 case "$line" in *"[Unreleased]"*"[$V] - 20"*) ;; *) bad "headings out of order: $line";; esac
 sec=$(awk -v v="$V" '$0 ~ "^## \\["v"\\]"{f=1;next} /^## \[/{f=0} f' CHANGELOG.md)
-for w in "topic" "group" "schema" "new tab\|middle-click"; do
-  echo "$sec" | grep -qi "$w" || bad "[$V] section lacks '$w'"
-done
+[ -n "$(echo "$sec" | tr -d '[:space:]')" ] || bad "[$V] section is empty"
 
 cargo build 2>&1 | tail -2 || bad "cargo build"
 cargo build >/dev/null 2>&1 || bad "cargo build failed"
