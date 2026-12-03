@@ -7,8 +7,8 @@ EV="${YAGURA_EVIDENCE:-./evidence-rakko}"; mkdir -p "$EV"
 T="verify-pick-$$"; N="verify-named-$$"; NS="it.verify$$"; SUBJ="$NS.Ghost"
 trap 'curl -s -XDELETE "$B/p/local/topics/$T?confirm=$T" >/dev/null; curl -s -XDELETE "$B/p/local/topics/$N?confirm=$N" >/dev/null; for s in $SUBJ $N-value; do curl -s -XDELETE "$B/p/local/schemas/$s?confirm=$s&permanent=true" >/dev/null; done' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-curl -sf -XPOST -H "$J" -d "{\"name\":\"$T\",\"partitions\":1}" "$B/p/local/topics" >/dev/null
-curl -sf -XPOST -H "$J" -d "{\"name\":\"$N\",\"partitions\":1}" "$B/p/local/topics" >/dev/null
+curl -sf -XPOST -H "$J" -d "{\"name\":\"$T\",\"partitions\":1,\"replication_factor\":1}" "$B/p/local/topics" >/dev/null
+curl -sf -XPOST -H "$J" -d "{\"name\":\"$N\",\"partitions\":1,\"replication_factor\":1}" "$B/p/local/topics" >/dev/null
 SCHEMA="{\"type\":\"record\",\"name\":\"Ghost\",\"namespace\":\"$NS\",\"fields\":[{\"name\":\"ghost_field\",\"type\":\"string\"}]}"
 curl -sf -XPOST -H "$J" -d "$(jq -n --arg s "$SCHEMA" '{schema:$s}')" "$B/p/local/schemas/$SUBJ" >/dev/null
 curl -sf -XPOST -H "$J" -d '{"schema":"\"string\""}' "$B/p/local/schemas/$N-value" >/dev/null
