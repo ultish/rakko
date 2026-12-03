@@ -9,13 +9,14 @@ use rakko_core::kafka::admin::list_topics;
 use rakko_core::kafka::consumer::partition_watermarks;
 use rakko_core::kafka::scan::ScanRange;
 use rakko_core::message_filter::MessageFilter;
-use rakko_core::query_complete::suggest;
+use rakko_core::query_complete::{suggest, Root};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::details::{slice_text, Part};
 use crate::error::{ApiError, ApiResult};
 use crate::runtime::ProfileRuntime;
+use crate::samples::subject_skeleton;
 use crate::scan::{MatchesPage, ScanOptions, ScanSession};
 use crate::state::AppState;
 
@@ -32,6 +33,7 @@ pub fn api_router() -> Router<Arc<AppState>> {
         .route("/p/{profile}/topics/{topic}/size", get(size_estimate))
         .route("/p/{profile}/topics/{topic}/scans", post(create_scan))
         .route("/p/{profile}/topics/{topic}/complete", post(complete))
+        .route("/p/{profile}/topics/{topic}/schema-choices", get(schema_choices))
         .route("/p/{profile}/topics/{topic}/messages/{partition}/{offset}", get(message_detail))
         .route("/scans/{id}/matches", get(scan_matches))
         .route("/scans/{id}", delete(delete_scan))
@@ -248,25 +250,86 @@ struct CompleteRequest {
     input: String,
 }
 
+#[derive(Deserialize)]
+struct CompleteParams {
+    /// Registry subject whose latest schema supplies the value-side suggestions, instead
+    /// of sampled messages.
+    schema: Option<String>,
+}
+
 async fn complete(
     State(state): Shared,
     Path((profile_name, topic)): Path<(String, String)>,
+    Query(params): Query<CompleteParams>,
     Json(body): Json<CompleteRequest>,
 ) -> ApiResult<Value> {
     let rt = profile(&state, &profile_name)?;
-    // Root words need no samples; don't touch Kafka for them.
-    let samples = match state.samples.get(&rt, &topic).await {
-        Ok(s) => Some(s),
-        Err(err) => {
-            tracing::warn!("autocomplete samples for {topic} unavailable: {err}");
-            None
+    let chosen = match params.schema.as_deref().filter(|s| !s.is_empty()) {
+        Some(subject) => Some(
+            subject_skeleton(&rt, subject).await?.ok_or_else(|| ApiError::not_found(format!("no schema subject '{subject}'")))?,
+        ),
+        None => None,
+    };
+    let sampled = |rt: &Arc<ProfileRuntime>| {
+        let (state, rt, topic) = (state.clone(), rt.clone(), topic.clone());
+        async move {
+            match state.samples.get(&rt, &topic).await {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    tracing::warn!("autocomplete samples for {topic} unavailable: {err}");
+                    None
+                }
+            }
         }
     };
-    let suggestions = suggest(&body.input, |root| samples.as_ref().map(|s| s.for_root(root)).unwrap_or_default());
+    let suggestions = match chosen {
+        // The chosen schema answers the value side by itself; only a key path needs samples.
+        Some(skeleton) => {
+            let mut needs_key = false;
+            let first = suggest(&body.input, |root| match root {
+                Root::Value => vec![skeleton.clone()],
+                Root::Key => {
+                    needs_key = true;
+                    Vec::new()
+                }
+            });
+            if needs_key {
+                let samples = sampled(&rt).await;
+                suggest(&body.input, |root| match root {
+                    Root::Value => vec![skeleton.clone()],
+                    Root::Key => samples.as_ref().map(|s| s.for_root(root)).unwrap_or_default(),
+                })
+            } else {
+                first
+            }
+        }
+        None => {
+            // Root words need no samples; don't touch Kafka for them.
+            let samples = sampled(&rt).await;
+            suggest(&body.input, |root| samples.as_ref().map(|s| s.for_root(root)).unwrap_or_default())
+        }
+    };
     Ok(Json(match suggestions {
         Some(s) => json!({ "prefix": s.prefix, "candidates": s.candidates }),
         None => json!({ "prefix": "", "candidates": [] }),
     }))
+}
+
+/// Whether the topic should offer a "Use schema" choice, and the subjects to offer. Only a
+/// topic with neither a `<topic>-key` nor a `<topic>-value` subject (so, likely, record-name
+/// strategy) gets one; `-key` / `-value` subjects are never offered.
+async fn schema_choices(State(state): Shared, Path((profile_name, topic)): Path<(String, String)>) -> ApiResult<Value> {
+    let rt = profile(&state, &profile_name)?;
+    let Some(base) = rt.profile.schema_registry_url.as_deref() else {
+        return Ok(Json(json!({ "eligible": false, "subjects": [] })));
+    };
+    let all = rakko_core::kafka::schema_admin::list_subjects(base).await?;
+    let topic_strategy = all.iter().any(|s| *s == format!("{topic}-key") || *s == format!("{topic}-value"));
+    if topic_strategy {
+        return Ok(Json(json!({ "eligible": false, "subjects": [] })));
+    }
+    let subjects: Vec<&String> = all.iter().filter(|s| !s.ends_with("-key") && !s.ends_with("-value")).collect();
+    Ok(Json(json!({ "eligible": true, "subjects": subjects })))
 }
 
 #[derive(Deserialize)]

@@ -132,6 +132,20 @@ async fn load(rt: &Arc<ProfileRuntime>, topic: &str) -> AppResult<Samples> {
     .map_err(|e| rakko_core::error::AppError::Other(format!("sample decode panicked: {e}")))
 }
 
+/// Skeleton of the latest version of `subject`, for completing against a schema the user
+/// picked rather than against sampled messages. `None` when the subject doesn't exist.
+pub async fn subject_skeleton(rt: &Arc<ProfileRuntime>, subject: &str) -> AppResult<Option<Value>> {
+    let Some(base) = rt.profile.schema_registry_url.as_deref() else { return Ok(None) };
+    use rakko_core::kafka::schema_admin::{get_version, list_subjects};
+    if !list_subjects(base).await?.iter().any(|s| s == subject) {
+        return Ok(None);
+    }
+    let version = get_version(base, subject, "latest").await?;
+    let Ok(id) = u32::try_from(version.id) else { return Ok(None) };
+    rt.ensure_schema(id).await;
+    Ok(rt.with_registry(|reg| reg.and_then(|r| r.cached_schema(id)).map(|s| s.skeleton())))
+}
+
 /// Start offsets of `SPREAD_WINDOWS` windows of `size` messages spread evenly across
 /// `[low, high)`, first at `low` and last ending at `high`. Fewer when the range is small.
 fn spread_offsets(low: i64, high: i64, size: usize, windows: usize) -> Vec<i64> {
