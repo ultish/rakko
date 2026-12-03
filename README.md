@@ -380,6 +380,13 @@ Logging: `RUST_LOG=info` (default) or e.g. `RUST_LOG=rakko_web=debug`.
   topic). On a topic with several record types (record-name strategy) it samples windows
   spread across every partition's history and merges the fields of every schema found, so
   a type missing from the newest messages is still suggested; for JSON it uses recently sampled messages.
+  A type that has no message yet (or is too rare to be sampled) can still be completed: on a
+  topic with no `<topic>-key` / `<topic>-value` subject and a configured registry, a **Use
+  schema** dropdown next to the query box lists the registry's subjects (except `*-key` /
+  `*-value`). Picking one takes the `value.` suggestions from that subject's latest schema only,
+  without sampling messages; **Auto (sample messages)** is the default. The choice is remembered
+  per topic in the browser. `key.` suggestions are still sampled. API: `GET
+  /api/p/{profile}/topics/{topic}/schema-choices` and `POST …/complete?schema=<subject>`.
 - If some messages can't be decoded because their Avro schema isn't available, the UI
   says how many were skipped — they are never silently treated as non-matches.
 - **Live** tails new messages only (from the log end) and shows the newest first; **Pause**

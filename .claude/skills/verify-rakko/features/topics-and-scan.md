@@ -8,7 +8,7 @@ Browse a whole topic newest-first, filtered by text or a structured query, then 
 - Create / delete topic (delete needs `confirm`)
 - Scan: `text` (case-insensitive substring over key and value) and `query` (`value.status = "paid" AND value.customer.tier = "gold"`)
 - Message detail, decoded (JSON pretty-printed, Avro via registry), served in ranges
-- Filter autocomplete (`/complete`)
+- Filter autocomplete (`/complete`); on a topic with no `<topic>-key`/`-value` subject, `GET …/schema-choices` lists the subjects for the web UI's "Use schema" dropdown and `POST …/complete?schema=<subject>` completes `value.` from that subject's schema only
 
 ## How to get to it (user POV)
 
@@ -44,6 +44,18 @@ curl -s -XDELETE "$B/p/local/topics/$T?confirm=$T"                    # {"delete
 ```
 
 `found` is the proof: 2 of 4 match. `done:true` means the scan reached a definite end (poll `matches` with `from=` while `done:false` on large topics). Use `{"text":"k2"}` for a plain substring scan.
+
+### Use schema (record-name strategy topics)
+
+```bash
+SUBJ=it.verify$$.Ghost
+curl -s -XPOST -H "$J" -d '{"schema":"{\"type\":\"record\",\"name\":\"Ghost\",\"namespace\":\"it.verify$$\",\"fields\":[{\"name\":\"ghost_field\",\"type\":\"string\"}]}"}' $B/p/local/schemas/$SUBJ
+curl -s $B/p/local/topics/$T/schema-choices     # {"eligible":true,"subjects":[...,"it.verify<pid>.Ghost",...]}  no *-key / *-value
+curl -s -XPOST -H "$J" -d '{"input":"value."}' "$B/p/local/topics/$T/complete?schema=$SUBJ"   # {"candidates":["ghost_field"],"prefix":"value."}  (topic has no Ghost messages)
+curl -s -o /dev/null -w '%{http_code}\n' -XPOST -H "$J" -d '{"input":"value."}' "$B/p/local/topics/$T/complete?schema=no.Such"   # 404
+```
+
+A topic that has a `<topic>-value` subject answers `{"eligible":false,"subjects":[]}`. Scripted: `scripts/drive-schema-choice.sh <port>`.
 
 ## Gotchas
 

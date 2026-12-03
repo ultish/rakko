@@ -113,6 +113,7 @@ export type AclEntry = {
 export type PartitionInfo = { partition: number; low: number; high: number; messages: number };
 
 export type Completion = { prefix: string; candidates: string[] };
+export type SchemaChoices = { eligible: boolean; subjects: string[] };
 
 // Scans belong to this browser's session on the server, so concurrent users never share a filter.
 const session = (() => {
@@ -272,8 +273,10 @@ export const api = {
   matches: (scanId: string, from: number, limit: number, signal?: AbortSignal) =>
     request<MatchesPage>(`/scans/${enc(scanId)}/matches?from=${from}&limit=${limit}&wait_ms=2500`, { signal }),
   deleteScan: (scanId: string) => request<void>(`/scans/${enc(scanId)}`, { method: "DELETE" }),
-  complete: (profile: string, topic: string, input: string, signal?: AbortSignal) =>
-    request<Completion>(`/p/${enc(profile)}/topics/${enc(topic)}/complete`, {
+  schemaChoices: (profile: string, topic: string) =>
+    request<SchemaChoices>(`/p/${enc(profile)}/topics/${enc(topic)}/schema-choices`),
+  complete: (profile: string, topic: string, input: string, signal?: AbortSignal, schema?: string) =>
+    request<Completion>(`/p/${enc(profile)}/topics/${enc(topic)}/complete${schema ? `?schema=${encodeURIComponent(schema)}` : ""}`, {
       method: "POST",
       body: JSON.stringify({ input }),
       signal,

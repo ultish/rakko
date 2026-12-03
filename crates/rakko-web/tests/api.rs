@@ -608,6 +608,63 @@ async fn autocomplete_merges_every_record_type_on_a_record_name_strategy_topic()
 
 #[tokio::test]
 #[ignore = "requires `docker compose up -d`"]
+async fn chosen_schema_drives_value_completion_without_any_messages() {
+    let app = app();
+    let tag = unique("pick").replace('-', "");
+    let ghost = format!("it.{tag}.Ghost");
+    let other = format!("it.{tag}.Other");
+    let register = |subject: String, field: &str| {
+        let app = app.clone();
+        let schema = format!(
+            r#"{{"type":"record","name":"{}","namespace":"it.{tag}","fields":[{{"name":"{field}","type":"string"}}]}}"#,
+            subject.rsplit('.').next().unwrap()
+        );
+        async move {
+            let (st, body) = call(&app, Method::POST, &format!("/api/p/local/schemas/{subject}"), None, Some(json!({"schema": schema}))).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+        }
+    };
+    register(ghost.clone(), "ghost_field").await;
+    register(other.clone(), "other_field").await;
+
+    let topic = unique("pick-topic");
+    create_topic(&topic, 1).await;
+    produce(&topic, vec![("k".into(), br#"{"json_field":1}"#.to_vec())]).await;
+
+    let (st, choices) = call(&app, Method::GET, &format!("/api/p/local/topics/{topic}/schema-choices"), None, None).await;
+    assert_eq!(st, StatusCode::OK, "{choices}");
+    assert_eq!(choices["eligible"], json!(true), "{choices}");
+    let subjects: Vec<&str> = choices["subjects"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(subjects.contains(&ghost.as_str()) && subjects.contains(&other.as_str()), "{choices}");
+    assert!(subjects.iter().all(|s| !s.ends_with("-key") && !s.ends_with("-value")), "{choices}");
+
+    let complete = |input: &str, schema: Option<&str>| {
+        let uri = match schema {
+            Some(s) => format!("/api/p/local/topics/{topic}/complete?schema={s}"),
+            None => format!("/api/p/local/topics/{topic}/complete"),
+        };
+        let (app, input) = (app.clone(), input.to_string());
+        async move { call(&app, Method::POST, &uri, None, Some(json!({ "input": input }))).await }
+    };
+    let (_, c) = complete("value.", Some(&ghost)).await;
+    assert_eq!(c["candidates"], json!(["ghost_field"]), "only the chosen schema's fields: {c}");
+    let (_, c) = complete("value.", None).await;
+    assert_eq!(c["candidates"], json!(["json_field"]), "Auto still samples messages: {c}");
+    let (st, c) = complete("value.", Some("it.no.Such")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{c}");
+
+    // A topic with a <topic>-value subject uses the topic-name strategy: no dropdown.
+    let named = unique("pick-named");
+    create_topic(&named, 1).await;
+    let (st, body) = call(&app, Method::POST, &format!("/api/p/local/schemas/{named}-value"), None, Some(json!({"schema": r#""string""#}))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (_, c) = call(&app, Method::GET, &format!("/api/p/local/topics/{named}/schema-choices"), None, None).await;
+    assert_eq!(c["eligible"], json!(false), "{c}");
+    assert_eq!(c["subjects"], json!([]), "{c}");
+}
+
+#[tokio::test]
+#[ignore = "requires `docker compose up -d`"]
 async fn scans_and_exports_can_be_limited_to_a_time_or_offset_range() {
     let app = app();
     let topic = unique("range");
