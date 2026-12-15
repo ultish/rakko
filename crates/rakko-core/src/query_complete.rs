@@ -113,10 +113,27 @@ fn classify(token: &str) -> Option<Target> {
     }
 }
 
+/// `null` is the one bare literal worth offering: right after `=` or `!=`, optionally
+/// with a partly typed `nu…`. (Ordering operators reject null, so they get nothing.)
+fn null_literal(input: &str) -> Option<Suggestions> {
+    let partial_len = input.len() - input.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
+    let (head, partial) = input.split_at(input.len() - partial_len);
+    let op_end = head.trim_end();
+    let is_eq = op_end.ends_with('=') && !op_end.ends_with(">=") && !op_end.ends_with("<=");
+    if is_eq && "null".starts_with(&partial.to_ascii_lowercase()) {
+        Some(Suggestions { prefix: head.to_string(), candidates: vec!["null".to_string()] })
+    } else {
+        None
+    }
+}
+
 /// Candidates for the token at the end of `input`, or `None` if there is nothing to
 /// complete there. `samples` is asked for decoded values on the key or value side only
 /// when a path under that root is being completed.
 pub fn suggest(input: &str, mut samples: impl FnMut(Root) -> Vec<Value>) -> Option<Suggestions> {
+    if let Some(s) = null_literal(input) {
+        return Some(s);
+    }
     let token = trailing_path_token(input);
     if token.is_empty() && starts_expression(input) {
         return Some(Suggestions {
@@ -170,9 +187,20 @@ mod tests {
             assert_eq!(s.prefix, input);
             assert_eq!(s.candidates, vec!["key", "value"]);
         }
-        for input in ["value.a ", "value.a = ", "value.a = 1 ", "value.a = 1 AND value.b "] {
+        for input in ["value.a ", "value.a > ", "value.a = 1 ", "value.a = 1 AND value.b "] {
             assert!(suggest(input, |_| vec![]).is_none(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn null_is_offered_after_equality_operators_only() {
+        for input in ["value.a = ", "value.a != ", "value = ", "value.a =", "key.a = nu", "value.a = NU"] {
+            let s = suggest(input, |_| vec![]).unwrap_or_else(|| panic!("{input:?}"));
+            assert_eq!(s.candidates, vec!["null"], "{input:?}");
+            assert!(input.starts_with(&s.prefix) && !s.prefix.ends_with(char::is_alphabetic), "{input:?}");
+        }
+        assert!(suggest("value.a > ", |_| vec![]).is_none());
+        assert!(suggest("value.a = x", |_| vec![]).is_none_or(|s| s.candidates.is_empty()));
     }
 
     #[test]
@@ -215,7 +243,7 @@ mod tests {
 
     #[test]
     fn not_a_path_or_unknown_root_yields_nothing() {
-        assert!(suggest("value.a = ", |_| vec![]).is_none());
+        assert!(suggest("value.a >= ", |_| vec![]).is_none());
         assert!(suggest("other.a", |_| vec![]).is_none());
     }
 }

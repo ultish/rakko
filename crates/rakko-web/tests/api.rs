@@ -758,3 +758,43 @@ async fn clear_topic_and_delete_group() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "group delete needs the typed confirmation");
     call(&app, Method::DELETE, &format!("/api/p/local/topics/{topic}?confirm={topic}"), None, None).await;
 }
+
+#[tokio::test]
+#[ignore = "requires `docker compose up -d`"]
+async fn null_filter_finds_tombstones_but_not_undecodable_values() {
+    let app = app();
+    let topic = unique("null");
+    create_topic(&topic, 1).await;
+    let producer: FutureProducer = ClientConfig::new().set("bootstrap.servers", BOOTSTRAP).create().unwrap();
+    let send = |key: &'static str, payload: Option<&'static str>| {
+        let (producer, topic) = (producer.clone(), topic.clone());
+        async move {
+            let mut rec = FutureRecord::to(&topic).key(key);
+            if let Some(p) = payload {
+                rec = rec.payload(p);
+            }
+            producer.send(rec, Duration::from_secs(30)).await.map_err(|(e, _)| e).expect("produce");
+        }
+    };
+    send("live", Some(r#"{"n":1}"#)).await; // offset 0
+    send("gone", None).await; // offset 1: tombstone
+    send("text", Some("plain text")).await; // offset 2: undecodable, not null
+
+    let offsets = |query: &'static str| {
+        let (app, topic) = (app.clone(), topic.clone());
+        async move {
+            let (st, created) =
+                call(&app, Method::POST, &format!("/api/p/local/topics/{topic}/scans"), Some(SESSION), Some(json!({"query": query}))).await;
+            assert_eq!(st, StatusCode::OK, "{created}");
+            let (matches, _) = drain(&app, created["scan_id"].as_str().unwrap(), SESSION).await;
+            let mut offs: Vec<i64> = matches.iter().map(|m| m["offset"].as_i64().unwrap()).collect();
+            offs.sort();
+            offs
+        }
+    };
+    assert_eq!(offsets("value = null").await, vec![1]);
+    assert_eq!(offsets("value != null").await, vec![0, 2]);
+    assert_eq!(offsets("key = null").await, Vec::<i64>::new());
+    let (st, err) = call(&app, Method::POST, &format!("/api/p/local/topics/{topic}/scans"), Some(SESSION), Some(json!({"query": "value > null"}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+}

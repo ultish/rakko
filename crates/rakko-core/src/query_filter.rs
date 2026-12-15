@@ -41,6 +41,25 @@ enum Literal {
     Str(String),
     Num(f64),
     Bool(bool),
+    Null,
+}
+
+/// What a caller knows about one side (key or value) of a message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Field<'a> {
+    /// Absent or zero-length bytes (a tombstone's value); the only thing `= null` matches
+    /// at the bare root.
+    Null,
+    /// Structured decode of the bytes.
+    Json(&'a Value),
+    /// Bytes exist but did not decode (raw text, Avro schema not cached).
+    Undecodable,
+}
+
+impl<'a> From<Option<&'a Value>> for Field<'a> {
+    fn from(v: Option<&'a Value>) -> Self {
+        v.map_or(Field::Undecodable, Field::Json)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +84,12 @@ impl QueryFilter {
     /// Avro payload whose schema isn't cached yet), in which case every condition
     /// against that root is treated as "field not found" (see `path_matches`).
     pub fn matches(&self, key: Option<&Value>, value: Option<&Value>) -> bool {
+        self.matches_fields(key.into(), value.into())
+    }
+
+    /// Like [`matches`](Self::matches), but distinguishes a truly null key/value
+    /// ([`Field::Null`]) from one that merely failed to decode ([`Field::Undecodable`]).
+    pub fn matches_fields(&self, key: Field<'_>, value: Field<'_>) -> bool {
         self.conditions.iter().all(|c| {
             let root_value = match c.root {
                 Root::Key => key,
@@ -78,7 +103,11 @@ impl QueryFilter {
                 Op::Ge => (Comparator::Ge, false),
                 Op::Le => (Comparator::Le, false),
             };
-            let found = root_value.is_some_and(|v| path_matches(v, &c.path, cmp, &c.literal));
+            let found = match root_value {
+                Field::Json(v) => path_matches(v, &c.path, cmp, &c.literal),
+                Field::Null => c.path.is_empty() && matches!(c.literal, Literal::Null),
+                Field::Undecodable => false,
+            };
             if negate {
                 !found
             } else {
@@ -113,6 +142,7 @@ fn leaf_matches(value: &Value, cmp: Comparator, literal: &Literal) -> bool {
                 n.as_f64().is_some_and(|v| (v - l).abs() < 1e-9)
             }
             (Value::Bool(b), Literal::Bool(l)) => b == l,
+            (Value::Null, Literal::Null) => true,
             _ => false,
         },
         Comparator::Gt | Comparator::Lt | Comparator::Ge | Comparator::Le => {
@@ -279,6 +309,9 @@ fn parse_condition(tokens: &[Token], pos: &mut usize) -> Result<Condition, Strin
     if matches!(op, Op::Gt | Op::Lt | Op::Ge | Op::Le) && !matches!(literal, Literal::Num(_)) {
         return Err("'>', '<', '>=', and '<=' need a numeric value, e.g. value.timestamp > 23434".to_string());
     }
+    if path.is_empty() && !matches!(literal, Literal::Null) {
+        return Err("bare 'key' / 'value' can only be compared with null (e.g. value = null)".to_string());
+    }
 
     Ok(Condition { root, path, op, literal })
 }
@@ -296,7 +329,12 @@ fn parse_path(s: &str) -> Result<(Root, Vec<String>), String> {
         }
     };
     let path: Vec<String> = parts.map(str::to_string).collect();
-    if path.is_empty() || path.iter().any(String::is_empty) {
+    // A bare `key` / `value` (no dot) is allowed for null checks; the caller of
+    // `parse_condition` rejects it for any other literal.
+    if !s.contains('.') {
+        return Ok((root, Vec::new()));
+    }
+    if path.iter().any(String::is_empty) {
         return Err(format!("'{s}' needs at least one field after '{root_str}.'"));
     }
     Ok((root, path))
@@ -308,6 +346,9 @@ fn parse_bareword_literal(word: &str) -> Literal {
     }
     if word.eq_ignore_ascii_case("false") {
         return Literal::Bool(false);
+    }
+    if word.eq_ignore_ascii_case("null") {
+        return Literal::Null;
     }
     if let Ok(n) = word.parse::<f64>() {
         return Literal::Num(n);
@@ -430,6 +471,74 @@ mod tests {
         assert!(!q.matches(None, None));
         let ne_only = parse(r#"value.x != "y""#).unwrap();
         assert!(ne_only.matches(None, None));
+    }
+
+    fn f(v: &Value) -> Field<'_> {
+        Field::Json(v)
+    }
+
+    #[test]
+    fn value_eq_null_matches_tombstone_only() {
+        let eq = parse("value = null").unwrap();
+        let ne = parse("value != null").unwrap();
+        let doc = json!({"a": 1});
+        assert!(eq.matches_fields(Field::Null, Field::Null));
+        assert!(!ne.matches_fields(Field::Null, Field::Null));
+        assert!(!eq.matches_fields(Field::Null, f(&doc)));
+        assert!(ne.matches_fields(Field::Null, f(&doc)));
+    }
+
+    #[test]
+    fn undecodable_payload_does_not_match_eq_null() {
+        let eq = parse("value = null").unwrap();
+        let ne = parse("value != null").unwrap();
+        assert!(!eq.matches_fields(Field::Null, Field::Undecodable));
+        assert!(ne.matches_fields(Field::Null, Field::Undecodable));
+    }
+
+    #[test]
+    fn key_eq_null() {
+        let q = parse("key = null").unwrap();
+        let doc = json!({"a": 1});
+        assert!(q.matches_fields(Field::Null, f(&doc)));
+        assert!(!q.matches_fields(f(&doc), Field::Null));
+        assert!(!q.matches_fields(Field::Undecodable, Field::Null));
+    }
+
+    #[test]
+    fn field_eq_null_matches_json_null_not_missing() {
+        let q = parse("value.x = null").unwrap();
+        assert!(q.matches(None, Some(&json!({"x": null}))));
+        assert!(!q.matches(None, Some(&json!({"y": 1}))));
+        assert!(!q.matches(None, Some(&json!({"x": 0}))));
+        assert!(!q.matches(None, Some(&json!({"x": "null"}))));
+        let nested = parse("value.a.x = null").unwrap();
+        assert!(nested.matches(None, Some(&json!({"a": [{"x": 1}, {"x": null}]}))));
+        // A tombstone has no fields at all.
+        assert!(!q.matches_fields(Field::Null, Field::Null));
+    }
+
+    #[test]
+    fn quoted_null_is_a_string() {
+        let q = parse(r#"value.x = "null""#).unwrap();
+        assert!(q.matches(None, Some(&json!({"x": "null"}))));
+        assert!(!q.matches(None, Some(&json!({"x": null}))));
+    }
+
+    #[test]
+    fn ordering_operators_with_null_are_parse_errors() {
+        for op in [">", "<", ">=", "<="] {
+            let err = parse(&format!("value.x {op} null")).unwrap_err();
+            assert!(err.contains("numeric"), "{op}: {err}");
+            assert!(parse(&format!("value {op} null")).is_err());
+        }
+    }
+
+    #[test]
+    fn bare_root_only_compares_with_null() {
+        assert!(parse(r#"value = "x""#).is_err());
+        assert!(parse("key = 5").is_err());
+        assert!(parse("value.").is_err());
     }
 
     #[test]
