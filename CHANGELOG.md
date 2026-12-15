@@ -11,6 +11,8 @@ over dumping raw commit subjects.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
 ### Added
 
 - Query filter: a `null` literal finds tombstones and null fields. `value = null` / `value != null` and `key = null` test the record's key or value itself (a payload that merely fails to decode is not null), and `value.field = null` matches a JSON/Avro `null` at that path. Autocomplete offers `null` after `=` and `!=` (TUI and web).
