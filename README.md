@@ -217,6 +217,11 @@ key.person.name = jxhui AND key.person.age = 20 AND value.house.owner = jxhui
   strings with spaces: `value.title = "hello world"`; string comparison is
   case-insensitive). `>`/`<`/`>=`/`<=` need a numeric value on both sides, e.g.
   `value.timestamp > 23434`.
+- **`null`** finds records whose key or value is null (a tombstone is `value = null`;
+  `key = null` finds keyless records). `value != null` is its negation. `value.field = null`
+  matches a JSON/Avro `null` at that path, not a missing field. A payload that merely fails
+  to decode (plain text, Avro schema not cached) is *not* null. `null` takes no ordering
+  operator (`>`, `<`, …), and `"null"` in quotes is just the string.
 - Chain conditions with `AND` (only `AND` — no `OR`/parens yet).
 - **Arrays**: a path through an array matches if *any* element satisfies the rest of
   the path — same implicit behavior as MongoDB's dot-notation array queries, e.g.
@@ -375,7 +380,7 @@ Logging: `RUST_LOG=info` (default) or e.g. `RUST_LOG=rakko_web=debug`.
   button limits the scan to a time window (presets: last 15 min / 1 h / 24 h / 7 d, or
   any from/to) or one partition's offset window. **Export** downloads the current
   filter *and* range.
-- **Autocomplete** in the query box completes `key`/`value` and then field paths. For Avro
+- **Autocomplete** in the query box completes `key`/`value`, then field paths, and offers `null` after `=` / `!=`. For Avro
   it uses the schema (every field, including optional/nested ones — also on an empty
   topic). On a topic with several record types (record-name strategy) it samples windows
   spread across every partition's history and merges the fields of every schema found, so

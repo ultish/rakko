@@ -2,7 +2,7 @@
 //! and the structured query filter, ANDed. Pure; Avro needs its schema already cached.
 
 use crate::kafka::schema_registry::SchemaRegistry;
-use crate::query_filter::{self, QueryFilter};
+use crate::query_filter::{self, Field, QueryFilter};
 use crate::raw_message::RawMessage;
 use crate::serde_detect;
 
@@ -31,9 +31,31 @@ pub fn text_matches(message: &RawMessage, needle_lowercase: &str, registry: Opti
 /// Structured-query match: decodes key/value to `serde_json::Value` (same Avro-cache
 /// boundary as the substring filter) and evaluates the parsed query against them.
 pub fn query_matches(message: &RawMessage, query: &QueryFilter, registry: Option<&SchemaRegistry>) -> bool {
-    let key = message.key.as_deref().and_then(|k| serde_detect::decode_json_value(k, registry));
-    let value = message.value.as_deref().and_then(|v| serde_detect::decode_json_value(v, registry));
-    query.matches(key.as_ref(), value.as_ref())
+    let key = decode_field(message.key.as_deref(), registry);
+    let value = decode_field(message.value.as_deref(), registry);
+    query.matches_fields(as_field(&key), as_field(&value))
+}
+
+/// Absent or zero-length bytes are a true null; bytes that don't decode stay distinct.
+enum Decoded {
+    Null,
+    Json(serde_json::Value),
+    Undecodable,
+}
+
+fn decode_field(raw: Option<&[u8]>, registry: Option<&SchemaRegistry>) -> Decoded {
+    match raw {
+        None | Some([]) => Decoded::Null,
+        Some(bytes) => serde_detect::decode_json_value(bytes, registry).map_or(Decoded::Undecodable, Decoded::Json),
+    }
+}
+
+fn as_field(d: &Decoded) -> Field<'_> {
+    match d {
+        Decoded::Null => Field::Null,
+        Decoded::Json(v) => Field::Json(v),
+        Decoded::Undecodable => Field::Undecodable,
+    }
 }
 
 /// The substring filter and the structured query, both optional; a message must satisfy
@@ -111,6 +133,23 @@ mod tests {
         assert!(f.matches(&msg(None, Some(r#"{"tier":"gold","qty":3}"#)), None));
         assert!(!f.matches(&msg(None, Some(r#"{"tier":"gold","qty":1}"#)), None));
         assert!(!f.matches(&msg(None, Some(r#"{"tier":"tin","qty":3}"#)), None));
+    }
+
+    #[test]
+    fn null_filter_separates_tombstones_from_undecodable_payloads() {
+        let eq = MessageFilter::parse(None, Some("value = null")).unwrap();
+        let ne = MessageFilter::parse(None, Some("value != null")).unwrap();
+        let tombstone = msg(Some("k"), None);
+        let empty = msg(Some("k"), Some(""));
+        let json = msg(Some("k"), Some(r#"{"a":1}"#));
+        let raw = msg(Some("k"), Some("plain text"));
+        assert!(eq.matches(&tombstone, None) && eq.matches(&empty, None));
+        assert!(!eq.matches(&json, None) && !eq.matches(&raw, None));
+        assert!(!ne.matches(&tombstone, None) && !ne.matches(&empty, None));
+        assert!(ne.matches(&json, None) && ne.matches(&raw, None));
+        let key_null = MessageFilter::parse(None, Some("key = null")).unwrap();
+        assert!(key_null.matches(&msg(None, Some("x")), None));
+        assert!(!key_null.matches(&tombstone, None));
     }
 
     #[test]
